@@ -1,0 +1,18 @@
+expose:
+  type: clusterIP
+  tls:
+    enabled: true
+    certSource: auto
+    auto:
+      commonName: harbor.harbor.svc.cluster.local
+externalURL: https://harbor.harbor.svc.cluster.local
+persistence:
+  enabled: true
+trivy:
+  enabled: true
+notary:
+  enabled: false
+metrics:
+  enabled: false
+cache:
+  enabled: true

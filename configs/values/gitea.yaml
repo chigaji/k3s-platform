@@ -1,0 +1,26 @@
+replicaCount: 1
+strategy:
+  type: Recreate
+persistence:
+  enabled: true
+  size: 10Gi
+postgresql:
+  enabled: false
+postgresql-ha:
+  enabled: false
+valkey:
+  enabled: false
+valkey-cluster:
+  enabled: false
+gitea:
+  config:
+    actions:
+      ENABLED: false
+    packages:
+      ENABLED: false
+resources:
+  requests:
+    cpu: 100m
+    memory: 256Mi
+test:
+  enabled: false

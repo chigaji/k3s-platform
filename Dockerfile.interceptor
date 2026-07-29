@@ -1,0 +1,15 @@
+# The builder must be supplied as an immutable image reference, for example:
+# docker build --build-arg BUILDER_IMAGE=golang@sha256:<reviewed-digest> ...
+ARG BUILDER_IMAGE
+FROM ${BUILDER_IMAGE} AS build
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download
+COPY cmd/gitea-interceptor ./cmd/gitea-interceptor
+COPY internal/webhookauth ./internal/webhookauth
+RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags='-s -w' -o /out/gitea-interceptor ./cmd/gitea-interceptor
+
+FROM scratch
+COPY --from=build /out/gitea-interceptor /gitea-interceptor
+USER 65532:65532
+ENTRYPOINT ["/gitea-interceptor"]

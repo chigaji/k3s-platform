@@ -1,0 +1,85 @@
+# -----------------------------------------------------------------------------
+# Internal planning and build-session documents
+# -----------------------------------------------------------------------------
+/stage-*.md
+/onprem-code-to-pod-platform-plan.md
+/onprem-code-to-platform-plan.md
+/platform-cli-prompt.md
+
+
+# -----------------------------------------------------------------------------
+# Local environment configuration
+# Keep reusable, secret-free defaults under configs/values tracked.
+# -----------------------------------------------------------------------------
+/configs/local-k3s/
+/config.local.yaml
+/config.local.yml
+*.local.yaml
+*.local.yml
+
+# -----------------------------------------------------------------------------
+# Compiled binaries and Go build/test output
+# -----------------------------------------------------------------------------
+/bin/
+/build/
+/dist/
+*.exe
+*.dll
+*.so
+*.dylib
+*.test
+*.prof
+*.pprof
+*.out
+coverage.txt
+coverage.html
+coverage*.out
+
+# -----------------------------------------------------------------------------
+# Credentials, environment files, certificates, and cluster access
+# -----------------------------------------------------------------------------
+.env
+.env.*
+!.env.example
+*.secret
+*.secrets
+*.secret.yaml
+*.secret.yml
+secrets.yaml
+secrets.yml
+*.key
+*.pem
+*.p12
+*.pfx
+*kubeconfig*
+kubeconfig
+
+# -----------------------------------------------------------------------------
+# Temporary files and local caches
+# -----------------------------------------------------------------------------
+/.cache/
+/.tmp/
+/tmp/
+*.tmp
+*.temp
+*.swp
+*.swo
+*.bak
+*.orig
+*~
+
+# -----------------------------------------------------------------------------
+# Local agent/editor metadata
+# -----------------------------------------------------------------------------
+/.agents/
+/.codex/
+/.idea/
+/.vscode/
+*.code-workspace
+
+# -----------------------------------------------------------------------------
+# Operating-system metadata
+# -----------------------------------------------------------------------------
+.DS_Store
+Thumbs.db
+Desktop.ini

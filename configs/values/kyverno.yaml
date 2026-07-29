@@ -1,0 +1,18 @@
+admissionController:
+  replicas: 1
+backgroundController:
+  replicas: 1
+cleanupController:
+  replicas: 1
+reportsController:
+  replicas: 1
+grafana:
+  enabled: false
+reportsServer:
+  enabled: false
+test:
+  image:
+    tag: v1.18.2
+webhooksCleanup:
+  image:
+    tag: v1.18.2
