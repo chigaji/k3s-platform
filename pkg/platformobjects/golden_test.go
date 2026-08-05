@@ -90,7 +90,7 @@ func TestTektonObjectsGolden(t *testing.T) {
 			}
 		}
 	}
-	if got, want := digestObjects(t, objects), "505f4c42f1c230d11a36647182ddc8bc3a2e6876b7935cb4c3b89a9594106326"; got != want {
+	if got, want := digestObjects(t, objects), "9e590f1d18c8a56cc036c5c96efdebfcdc8ed1642a00155446461dff9eb011e1"; got != want {
 		t.Fatalf("Tekton golden digest=%s", got)
 	}
 	var pipeline map[string]any
@@ -112,10 +112,13 @@ func TestTektonObjectsGolden(t *testing.T) {
 	}
 	b, _ := json.Marshal(pipeline)
 	text := string(b)
-	for _, required := range []string{"sign-and-attest", "runAfter\":[\"scan\"]", "https://slsa.dev/provenance/v1", "$(context.pipelineRun.uid)", "cosign-signing", `"command":["/ko-app/cosign"]`, `"name":"image-digest"`, `"runAsUser":1000`, `"runAsUser":65532`, `"computeResources"`, "--oci-worker-no-process-sandbox", `"procMount":"Unmasked"`} {
+	for _, required := range []string{"sign-and-attest", "runAfter\":[\"scan\"]", `"name":"promote"`, "runAfter\":[\"sign-and-attest\"]", "git ls-remote", "Skipping promotion", "manifests-ledger.git", `"name":"manifest-path","value":"overlays/prod"`, "push origin", "https://slsa.dev/provenance/v1", "$(context.pipelineRun.uid)", "$(context.pipelineRun.name)", "cosign-signing", "/workspace/source/.cosign-docker", `"command":["/ko-app/cosign"]`, `"name":"image-digest"`, `"runAsUser":1000`, `"runAsUser":65532`, `"computeResources"`, "--oci-worker-no-process-sandbox", `"procMount":"Unmasked"`} {
 		if !contains(text, required) {
 			t.Errorf("Pipeline missing %q", required)
 		}
+	}
+	if contains(text, `"DOCKER_CONFIG","value":"/workspace/source/.docker"`) {
+		t.Fatal("Cosign must not reuse the rootful BuildKit Docker config directory")
 	}
 	triggerJSON, _ := json.Marshal(triggerTemplate)
 	if contains(string(triggerJSON), `"type":"string"`) {

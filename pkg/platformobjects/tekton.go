@@ -163,6 +163,7 @@ func externalSecret(ns, name, store, key, target, secretType string, data []any,
 
 func (c *TektonClient) pipeline(svc onboarding.ServiceSpec, state *onboarding.OnboardingState, serviceAccount string) k8sclient.ManagedObject {
 	name, ns := svc.Identity.Service, svc.Deployment.Namespace
+	manifestsURL := strings.TrimSuffix(c.config.GiteaURL, "/") + "/" + svc.Identity.Team + "/" + svc.Repositories.ManifestsName + ".git"
 	buildOutput := "type=image,name=$(params.image),push=true"
 	trivyFlag := ""
 	cosignArgs := []any{}
@@ -183,8 +184,8 @@ test -n "$digest"
 printf '%s\n' "$digest" > /workspace/source/image-digest
 printf '%s' "$digest" > "$(results.image-digest.path)"`
 	signPrepScript := `set -eu
-mkdir -p /workspace/source/.docker /workspace/source/cosign
-printf '{"auths":{"%s":{"username":"%s","password":"%s"}}}' "$(params.registry-host)" "$(cat /var/run/harbor/username)" "$(cat /var/run/harbor/password)" > /workspace/source/.docker/config.json
+mkdir -p /workspace/source/.cosign-docker /workspace/source/cosign
+printf '{"auths":{"%s":{"username":"%s","password":"%s"}}}' "$(params.registry-host)" "$(cat /var/run/harbor/username)" "$(cat /var/run/harbor/password)" > /workspace/source/.cosign-docker/config.json
 cat > /workspace/source/cosign/provenance.json <<EOF
 {"buildDefinition":{"buildType":"https://tekton.dev/chains/v2","externalParameters":{"source":"$(params.git-url)","revision":"$(params.revision)"}},"runDetails":{"builder":{"id":"platform-cli/tekton"},"metadata":{"invocationId":"$(context.pipelineRun.uid)"}}}
 EOF`
@@ -198,6 +199,55 @@ export GIT_ASKPASS=/tmp/askpass GIT_TERMINAL_PROMPT=0
 git clone --depth=1 "$(params.url)" /workspace/output
 git -c safe.directory=/workspace/output -C /workspace/output checkout --detach "$(params.revision)"
 git -c safe.directory=/workspace/output -C /workspace/output rev-parse HEAD | grep -Fx "$(params.revision)"`
+	promoteScript := `set -eu
+cat > /tmp/askpass <<'EOF'
+#!/bin/sh
+case "$1" in *Username*) cat /var/run/gitea/username;; *) cat /var/run/gitea/token;; esac
+EOF
+chmod 0700 /tmp/askpass
+export GIT_ASKPASS=/tmp/askpass GIT_TERMINAL_PROMPT=0
+
+latest="$(git ls-remote "$(params.source-url)" "refs/heads/$(params.source-branch)" | awk '{print $1}')"
+test -n "$latest"
+if [ "$latest" != "$(params.revision)" ]; then
+  echo "Skipping promotion: source revision $(params.revision) has been superseded by $latest"
+  exit 0
+fi
+
+repo=/tmp/manifests
+git clone --depth=1 --branch "$(params.manifests-branch)" "$(params.manifests-url)" "$repo"
+manifest="$repo/$(params.manifest-path)/deployment.yaml"
+test -f "$manifest"
+target="$(params.image)@$(params.digest)"
+if ! awk -v repository="$(params.image)" -v target="$target" '
+  /^[[:space:]]*image:[[:space:]]*/ {
+    value=$0
+    sub(/^[[:space:]]*image:[[:space:]]*/, "", value)
+    if (value == repository || index(value, repository "@") == 1 || index(value, repository ":") == 1) {
+      match($0, /^[[:space:]]*/)
+      print substr($0, RSTART, RLENGTH) "image: " target
+      changed++
+      next
+    }
+  }
+  { print }
+  END { if (changed != 1) exit 42 }
+' "$manifest" > "$manifest.tmp"; then
+  echo "Expected exactly one application image in $manifest" >&2
+  exit 1
+fi
+mv "$manifest.tmp" "$manifest"
+
+git -c safe.directory="$repo" -C "$repo" diff --check
+if git -c safe.directory="$repo" -C "$repo" diff --quiet -- "$(params.manifest-path)/deployment.yaml"; then
+  echo "Manifest already deploys $target"
+  exit 0
+fi
+git -c safe.directory="$repo" -C "$repo" config user.name platform-cli-bot
+git -c safe.directory="$repo" -C "$repo" config user.email platform-cli-bot@chigaji.dev
+git -c safe.directory="$repo" -C "$repo" add -- "$(params.manifest-path)/deployment.yaml"
+git -c safe.directory="$repo" -C "$repo" commit -m "deploy $(params.service) from $(params.revision)" -m "Image: $target" -m "PipelineRun: $(context.pipelineRun.name)"
+git -c safe.directory="$repo" -C "$repo" push origin "HEAD:$(params.manifests-branch)"`
 	clone := map[string]any{
 		"name":     "clone",
 		"taskSpec": map[string]any{"params": []any{param("url"), param("revision")}, "workspaces": []any{map[string]any{"name": "output"}}, "steps": []any{step("clone", c.config.Images.Git, cloneScript, []any{mount("gitea", "/var/run/gitea", true)})}, "volumes": []any{secretVolume("gitea", "gitea-clone")}},
@@ -223,12 +273,19 @@ trivy image `+trivyFlag+`--cache-dir /workspace/source/.trivycache --username "$
 		"name": "sign-and-attest", "runAfter": []any{"scan"},
 		"taskSpec": map[string]any{"params": []any{param("image"), param("digest"), param("registry-host"), param("git-url"), param("revision")}, "workspaces": []any{map[string]any{"name": "source"}}, "steps": []any{
 			step("prepare", c.config.Images.Git, signPrepScript, []any{mount("harbor", "/var/run/harbor", true)}),
-			commandStep("sign", c.config.Images.Cosign, append(append([]any{"sign"}, cosignArgs...), "--tlog-upload=false", "--yes", "--key", "/var/run/signing/cosign.key", "$(params.image)@$(params.digest)"), []any{env("DOCKER_CONFIG", "/workspace/source/.docker"), secretEnv("COSIGN_PASSWORD", "cosign-signing", "cosign.password")}, []any{mount("signing", "/var/run/signing", true)}),
-			commandStep("attest", c.config.Images.Cosign, append(append([]any{"attest"}, cosignArgs...), "--tlog-upload=false", "--yes", "--key", "/var/run/signing/cosign.key", "--type", "https://slsa.dev/provenance/v1", "--predicate", "/workspace/source/cosign/provenance.json", "$(params.image)@$(params.digest)"), []any{env("DOCKER_CONFIG", "/workspace/source/.docker"), secretEnv("COSIGN_PASSWORD", "cosign-signing", "cosign.password")}, []any{mount("signing", "/var/run/signing", true)}),
+			commandStep("sign", c.config.Images.Cosign, append(append([]any{"sign"}, cosignArgs...), "--tlog-upload=false", "--yes", "--key", "/var/run/signing/cosign.key", "$(params.image)@$(params.digest)"), []any{env("DOCKER_CONFIG", "/workspace/source/.cosign-docker"), secretEnv("COSIGN_PASSWORD", "cosign-signing", "cosign.password")}, []any{mount("signing", "/var/run/signing", true)}),
+			commandStep("attest", c.config.Images.Cosign, append(append([]any{"attest"}, cosignArgs...), "--tlog-upload=false", "--yes", "--key", "/var/run/signing/cosign.key", "--type", "https://slsa.dev/provenance/v1", "--predicate", "/workspace/source/cosign/provenance.json", "$(params.image)@$(params.digest)"), []any{env("DOCKER_CONFIG", "/workspace/source/.cosign-docker"), secretEnv("COSIGN_PASSWORD", "cosign-signing", "cosign.password")}, []any{mount("signing", "/var/run/signing", true)}),
 		}, "volumes": []any{secretVolume("signing", "cosign-signing"), secretVolume("harbor", "harbor-auth")}},
 		"params": []any{value("image", "$(params.image)"), value("digest", "$(tasks.build.results.image-digest)"), value("registry-host", "$(params.registry-host)"), value("git-url", "$(params.git-url)"), value("revision", "$(params.revision)")}, "workspaces": []any{workspace("source", "source")},
 	}
-	spec := map[string]any{"params": []any{param("git-url"), param("revision"), param("image"), param("registry-host")}, "results": []any{map[string]any{"name": "image-digest", "value": "$(tasks.build.results.image-digest)"}}, "workspaces": []any{map[string]any{"name": "source"}}, "tasks": []any{clone, build, scan, sign}}
+	promote := map[string]any{
+		"name": "promote", "runAfter": []any{"sign-and-attest"},
+		"taskSpec": map[string]any{"params": []any{param("source-url"), param("source-branch"), param("revision"), param("manifests-url"), param("manifests-branch"), param("manifest-path"), param("service"), param("image"), param("digest")}, "steps": []any{
+			step("update-gitops", c.config.Images.Git, promoteScript, []any{mount("gitea", "/var/run/gitea", true)}),
+		}, "volumes": []any{secretVolume("gitea", "gitea-clone")}},
+		"params": []any{value("source-url", "$(params.git-url)"), value("source-branch", svc.Repositories.DefaultBranch), value("revision", "$(params.revision)"), value("manifests-url", manifestsURL), value("manifests-branch", svc.Deployment.Revision), value("manifest-path", svc.Deployment.ManifestPath), value("service", name), value("image", "$(params.image)"), value("digest", "$(tasks.build.results.image-digest)")},
+	}
+	spec := map[string]any{"params": []any{param("git-url"), param("revision"), param("image"), param("registry-host")}, "results": []any{map[string]any{"name": "image-digest", "value": "$(tasks.build.results.image-digest)"}}, "workspaces": []any{map[string]any{"name": "source"}}, "tasks": []any{clone, build, scan, sign, promote}}
 	return object(gvrPipelines, "tekton.dev/v1", "Pipeline", ns, name, labels(svc, state), spec)
 }
 

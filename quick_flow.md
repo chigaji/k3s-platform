@@ -1,6 +1,6 @@
 # Platform flow: source code to a running pod
 
-This document explains how `platform-cli` turns the `sample-express-app` source repository into a running Kubernetes pod. It describes the implementation that was exercised on the local k3s cluster, including the current manual GitOps promotion boundary.
+This document explains how `platform-cli` turns the `sample-express-app` source repository into a running Kubernetes pod. It describes the implementation exercised on the local k3s cluster, including automatic GitOps digest promotion.
 
 ## One-minute summary
 
@@ -8,7 +8,7 @@ There are three distinct phases:
 
 1. **Install and bootstrap the shared platform.** `platform-cli` installs Gitea, Harbor, Vault, Tekton, Argo CD, External Secrets, Kyverno, ingress, and supporting controllers. Bootstrap replaces initial administrator credentials with scoped machine identities and stores operational credentials in Vault.
 2. **Onboard the service once.** For `sample-express-app`, the CLI creates two private Gitea repositories, a private Harbor project, Vault policies and credentials, a service namespace, webhook and pipeline resources, and an Argo CD Application. The CLI records every completed step in Kubernetes so onboarding can resume safely.
-3. **Deliver every code change.** A push to `main` is authenticated by the webhook proxy and converted into a Tekton PipelineRun. Tekton clones the exact commit, builds and pushes an image, scans it, then signs and attests its immutable digest. That digest must be promoted into the manifests repository. Argo CD reads the manifests, Kyverno verifies the proposed pod, and Kubernetes starts it from Harbor.
+3. **Deliver every code change.** A push to `main` is authenticated by the webhook proxy and converted into a Tekton PipelineRun. Tekton clones the exact commit, builds and pushes an image, scans it, signs and attests its immutable digest, and commits that digest to the manifests repository. Argo CD reads the commit, Kyverno verifies the proposed pod, and Kubernetes starts it from Harbor.
 
 The shortest representation is:
 
@@ -426,27 +426,29 @@ Cosign then signs the image digest and attaches a SLSA provenance v1 attestation
 
 In the current local/offline configuration, Cosign uses `--tlog-upload=false`. Production must make a deliberate transparency-log decision rather than inheriting that development setting unnoticed.
 
-## Important current boundary: digest promotion is not yet automated
+## Automatic digest promotion
 
-The generated Pipeline currently ends after `sign-and-attest` and exposes `image-digest` as a Pipeline result. It does **not** currently clone, edit, commit, or push `manifests-sample-express-app`.
+The generated Pipeline runs `promote` after `sign-and-attest`. The task clones `manifests-sample-express-app`, replaces the application image in `overlays/prod/deployment.yaml` with the immutable Harbor digest, creates an auditable commit, and pushes the configured manifests branch. With automated Argo CD sync enabled in the service specification, no operator digest edit is required.
 
-For the successful local Express test, the GitOps repository was populated and updated as a separate operator-controlled step:
+Promotion has four safety properties:
 
-- Initial deployment manifests commit: `2d13e5f...`.
-- Numeric UID/GID correction commit: `d9e47c03f31b3b9bcc2596aae9dabb02870b035a`.
+- It only starts after build, scan, signature, and attestation succeed.
+- It compares the PipelineRun revision with the current source branch head and skips a superseded run.
+- It requires exactly one matching application image in the configured Deployment file.
+- It is idempotent: if the manifest already contains the digest, it exits successfully without another commit.
 
-Therefore the current implementation is:
+The resulting flow is:
 
 ```mermaid
 flowchart LR
-    PIPE[Successful signed PipelineRun] --> DIGEST[Read Pipeline result<br/>sha256:7183c55c...]
-    DIGEST --> REVIEW[Operator/promotion automation<br/>reviews environment release]
-    REVIEW --> EDIT[Update Deployment image to<br/>registry/project/app@sha256:...]
+    PIPE[Successful signed PipelineRun] --> FRESH{Revision is still<br/>source main HEAD?}
+    FRESH -->|No| SKIP[Skip superseded release]
+    FRESH -->|Yes| EDIT[Update Deployment image to<br/>registry/project/app@sha256:...]
     EDIT --> COMMIT[Commit and push manifests main]
     COMMIT --> ARGO[Argo CD reconciliation]
 ```
 
-An example way to read the latest successful result is:
+You can still inspect the immutable result and the promotion task:
 
 ```zsh
 kubectl get pipelinerun \
@@ -456,9 +458,13 @@ kubectl get pipelinerun \
 kubectl get pipelinerun PIPELINE_RUN_NAME \
   -n chigaji-apps-sample-express-app \
   -o jsonpath='{.status.results[?(@.name=="image-digest")].value}'
+
+kubectl get taskrun \
+  -n chigaji-apps-sample-express-app \
+  -l tekton.dev/pipelineTask=promote
 ```
 
-The desired next enhancement is a dedicated promotion stage or controller with a separate, write-scoped manifests credential, protected-branch rules, retry/idempotency, and an auditable commit or pull request. It should happen only after scan, signature, and attestation succeed. It should not give the build task broad Gitea write access.
+The local cluster currently uses the existing `platform-cli-bot` repository token, whose scope already permits repository writes. Production should provision a separate identity limited to the manifests repository and choose whether promotion pushes directly or opens a reviewed pull request.
 
 ## Phase 3: GitOps commit becomes an admitted pod
 
@@ -587,7 +593,7 @@ The application does not depend on `platform-cli` continuing to run. Once admitt
 |---|---|---|
 | Operator to platform APIs | Short-lived scoped Vault operator token plus kubeconfig identity | Onboarding/reconciliation only; root/admin credentials are bootstrap-only. |
 | Gitea to webhook proxy | Per-service HMAC | Only authenticates the body for this service webhook. |
-| Tekton to Gitea | Scoped clone machine token | Read source; a future promotion identity should be separate and limited to manifests write. |
+| Tekton to Gitea | Platform repository token | Read source and push the generated GitOps digest commit; production should split this into source-read and manifests-write identities. |
 | Tekton to Harbor | Project robot account | Pull/push/read/scan only within `chigaji-apps-sample-express-app`. |
 | ESO to Vault | Kubernetes ServiceAccount JWT and Vault role | Specific service or pipeline paths only. |
 | Tekton to signing key | Namespaced `cosign-signing` Secret synchronized from Vault | Available only to signing task pods under pipeline RBAC. |
@@ -694,7 +700,7 @@ kubectl describe pod -n "$SERVICE_NS" -l app.kubernetes.io/name=sample-express-a
 19. The build returns the immutable image digest.
 20. Trivy scans that exact digest and stops the run on the configured HIGH/CRITICAL findings.
 21. Cosign signs the digest and attaches SLSA provenance identifying the source, revision, PipelineRun, and builder.
-22. The PipelineRun exposes the digest. In the current implementation, an operator-controlled promotion step commits it to the manifests repository.
+22. The PipelineRun exposes the digest and its `promote` task commits it to the manifests repository unless the source revision has been superseded.
 23. Argo CD detects the desired-state commit and applies `overlays/prod` to `chigaji-apps-sample-express-app`.
 24. When the Deployment creates a pod, Kyverno checks registry, digest, pull secret, resources, signature, provenance type, and builder identity.
 25. If policy permits it, Kubernetes schedules the pod and containerd pulls the immutable digest from Harbor.
@@ -710,7 +716,7 @@ kubectl describe pod -n "$SERVICE_NS" -l app.kubernetes.io/name=sample-express-a
 | Build isolation | Privileged rootful local fallback | Validated rootless BuildKit worker pool. |
 | Policy | Audit due private-IP registry realm | Enforce after signed/unsigned canary tests. |
 | Transparency log | Cosign `--tlog-upload=false` | Approved online or internally operated transparency design. |
-| Digest promotion | Operator commits manifests | Dedicated promotion controller/task or pull request with separate write credential and approvals. |
+| Digest promotion | Pipeline commits manifests after signing | Use a separate manifests-only identity and optionally switch direct pushes to reviewed pull requests in production. |
 | Argo repository credential | Scoped credential added during local recovery | Vault + ESO managed `repo-creds` with rotation. |
 | Shared platform images | Local interceptor placed in service project | Dedicated protected platform project and pull robot. |
 | Vault unseal | Manual shares after restarts | KMS/HSM auto-unseal plus tested recovery custody. |
