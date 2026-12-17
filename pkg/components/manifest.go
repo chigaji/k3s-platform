@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -185,10 +186,20 @@ func (e *KubernetesManifestEngine) Apply(ctx context.Context, dist Distribution,
 		if err != nil {
 			return InstallResult{}, err
 		}
+		prunerKeep, err := tektonPrunerKeep(opts.Set)
+		if err != nil {
+			return InstallResult{}, err
+		}
 		config := &unstructured.Unstructured{Object: map[string]any{
 			"apiVersion": "operator.tekton.dev/v1alpha1", "kind": "TektonConfig",
 			"metadata": map[string]any{"name": "config"},
-			"spec":     map[string]any{"profile": profile, "targetNamespace": "tekton-pipelines"},
+			"spec": map[string]any{
+				"profile": profile, "targetNamespace": "tekton-pipelines",
+				"pruner": map[string]any{
+					"disabled": false, "schedule": "0 8 * * *", "resources": []any{"taskrun", "pipelinerun"},
+					"keep": int64(prunerKeep), "prune-per-resource": true,
+				},
+			},
 		}}
 		if err := wait.PollUntilContextTimeout(ctx, time.Second, opts.Timeout, true, func(context.Context) (bool, error) {
 			mapper, err = e.mapper()
@@ -271,6 +282,18 @@ func tektonProfile(set map[string]string) (string, error) {
 	default:
 		return "", fmt.Errorf("unsupported Tekton profile %q; use all, basic, or lite", profile)
 	}
+}
+
+func tektonPrunerKeep(set map[string]string) (int, error) {
+	keep := 10
+	if configured := set["tekton.pruner.keep"]; configured != "" {
+		parsed, err := strconv.Atoi(configured)
+		if err != nil || parsed < 1 {
+			return 0, fmt.Errorf("tekton.pruner.keep must be a positive integer")
+		}
+		keep = parsed
+	}
+	return keep, nil
 }
 
 func conditionTrue(object map[string]any, conditionType string) bool {

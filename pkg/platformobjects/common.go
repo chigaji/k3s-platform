@@ -22,13 +22,21 @@ type Images struct {
 }
 
 type Config struct {
-	Applier          k8sclient.ObjectApplier
-	GiteaURL         string
-	VaultAddress     string
-	WebhookHost      string
-	WebhookTLSSecret string
-	TraefikNamespace string
-	ArgoCDNamespace  string
+	Applier              k8sclient.ObjectApplier
+	GiteaURL             string
+	VaultAddress         string
+	WorkloadCABundle     string
+	WebhookHost          string
+	WebhookTLSSecret     string
+	WebhookTLSIssuer     string
+	WebhookTLSIssuerKind string
+	IngressClassName     string
+	IngressProvider      string
+	IngressNamespace     string
+	TraefikNamespace     string
+	ArgoCDNamespace      string
+	PipelineRunRetention int
+	PromotionRetries     int
 	// AllowInsecureRegistry is a development-only escape hatch for local
 	// HTTP endpoints and registries. Production sites leave it false.
 	AllowInsecureRegistry bool
@@ -136,6 +144,7 @@ var (
 	gvrNamespaces          = schema.GroupVersionResource{Version: "v1", Resource: "namespaces"}
 	gvrServiceAccounts     = schema.GroupVersionResource{Version: "v1", Resource: "serviceaccounts"}
 	gvrServices            = schema.GroupVersionResource{Version: "v1", Resource: "services"}
+	gvrConfigMaps          = schema.GroupVersionResource{Version: "v1", Resource: "configmaps"}
 	gvrRoles               = schema.GroupVersionResource{Group: "rbac.authorization.k8s.io", Version: "v1", Resource: "roles"}
 	gvrRoleBindings        = schema.GroupVersionResource{Group: "rbac.authorization.k8s.io", Version: "v1", Resource: "rolebindings"}
 	gvrClusterRoles        = schema.GroupVersionResource{Group: "rbac.authorization.k8s.io", Version: "v1", Resource: "clusterroles"}
@@ -153,6 +162,7 @@ var (
 	gvrApplications        = schema.GroupVersionResource{Group: "argoproj.io", Version: "v1alpha1", Resource: "applications"}
 	gvrClusterPolicies     = schema.GroupVersionResource{Group: "kyverno.io", Version: "v1", Resource: "clusterpolicies"}
 	gvrMiddlewares         = schema.GroupVersionResource{Group: "traefik.io", Version: "v1alpha1", Resource: "middlewares"}
+	gvrCertificates        = schema.GroupVersionResource{Group: "cert-manager.io", Version: "v1", Resource: "certificates"}
 )
 
 // ClusterPolicyGVR is exported for the production onboarding readiness gate.

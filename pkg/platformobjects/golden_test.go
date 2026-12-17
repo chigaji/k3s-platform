@@ -66,7 +66,7 @@ func TestTektonObjectsGolden(t *testing.T) {
 		t.Fatal(err)
 	}
 	objects := c.objects(svc, state)
-	if got, want := len(objects), 28; got != want {
+	if got, want := len(objects), 29; got != want {
 		t.Fatalf("object count=%d want=%d", got, want)
 	}
 	for _, item := range objects {
@@ -90,7 +90,10 @@ func TestTektonObjectsGolden(t *testing.T) {
 			}
 		}
 	}
-	if got, want := digestObjects(t, objects), "9e590f1d18c8a56cc036c5c96efdebfcdc8ed1642a00155446461dff9eb011e1"; got != want {
+	if objects[0].Object.GetName() != svc.Deployment.Namespace || objects[0].Object.GetAnnotations()["operator.tekton.dev/prune.keep"] != "10" {
+		t.Fatalf("managed namespace identity/retention is incomplete: %#v", objects[0].Object.Object)
+	}
+	if got, want := digestObjects(t, objects), "53cbcaaa4aaefac38a5e35ff3e89dbf497b83a880707ed55c99a9cb406ad1a3b"; got != want {
 		t.Fatalf("Tekton golden digest=%s", got)
 	}
 	var pipeline map[string]any
@@ -169,7 +172,7 @@ func TestArgoCDObjectsGolden(t *testing.T) {
 	if got := objects[0].Object.GetLabels()["platform.chigaji.dev/service"]; got != "team" {
 		t.Fatalf("shared AppProject service label=%q want=team", got)
 	}
-	if got, want := digestObjects(t, objects), "7ca8e835c9ec97ed4cd4acb08ac5c180c0f0d485cf240a4fc7a88f720ee0bff9"; got != want {
+	if got, want := digestObjects(t, objects), "61d750bb755b0c2d067d5c5c72dd7991cd58c70d94761f705bb4e8401134861c"; got != want {
 		t.Fatalf("Argo CD golden digest=%s", got)
 	}
 	applicationJSON, _ := json.Marshal(objects[1].Object.Object)
@@ -195,7 +198,7 @@ func TestSigningPolicyGolden(t *testing.T) {
 	if got := o.Object.GetLabels()["platform.chigaji.dev/team"]; got != "platform" {
 		t.Fatalf("team label = %q, want a valid platform label", got)
 	}
-	if got, want := digestObjects(t, []k8sclient.ManagedObject{o}), "d7cd41c5b6e17ea2e2d2a3ea37bccc7e7ffa0100053e56296bc7d9500948c30f"; got != want {
+	if got, want := digestObjects(t, []k8sclient.ManagedObject{o}), "c88ae22569a2d03c308b9fccadbfeff66d85a087d739efec2dc65c61ca4e6fdd"; got != want {
 		t.Fatalf("policy golden digest=%s", got)
 	}
 	b, _ := json.Marshal(o.Object)

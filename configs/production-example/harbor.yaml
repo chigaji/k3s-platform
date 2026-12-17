@@ -1,0 +1,20 @@
+externalURL: https://registry.platform.example.com
+existingSecretAdminPassword: harbor-bootstrap
+existingSecretAdminPasswordKey: HARBOR_ADMIN_PASSWORD
+expose:
+  type: ingress
+  tls:
+    enabled: true
+    certSource: secret
+    secret:
+      secretName: harbor-ingress-tls
+persistence:
+  enabled: true
+trivy:
+  enabled: true
+metrics:
+  enabled: true
+  serviceMonitor:
+    enabled: true
+notary:
+  enabled: false

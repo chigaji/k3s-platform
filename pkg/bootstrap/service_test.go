@@ -46,7 +46,7 @@ func TestInitVaultAlreadyInitializedDoesNotPrepareDisplay(t *testing.T) {
 func TestBootstrapGiteaPersistsThenReusesCredential(t *testing.T) {
 	vault := &fakeVault{health: vaultapi.Health{Initialized: true}}
 	store := &fakeStore{}
-	gitea := &fakeMachine{minted: &MachineCredential{Username: "platform-cli-bot", Secret: secret.New([]byte("gitea-token"))}}
+	gitea := &fakeMachine{minted: &MachineCredential{Username: "platform-cli-bot", Secret: secret.New([]byte("gitea-token")), VaultFields: map[string]*secret.Value{"readToken": secret.New([]byte("read-token")), "writeToken": secret.New([]byte("write-token"))}}}
 	service := newTestService(t, vault, store, gitea, &fakeMachine{}, &fakePresenter{})
 
 	if _, err := service.BootstrapGitea(context.Background()); err != nil {
@@ -212,5 +212,12 @@ func cloneMachineCredential(value *MachineCredential) *MachineCredential {
 	if value == nil {
 		return &MachineCredential{Username: "machine", Secret: secret.New([]byte("secret"))}
 	}
-	return &MachineCredential{Username: value.Username, Secret: secret.New(value.Secret.Copy()), ID: value.ID, Scopes: append([]string(nil), value.Scopes...)}
+	copy := &MachineCredential{Username: value.Username, Secret: secret.New(value.Secret.Copy()), ID: value.ID, Scopes: append([]string(nil), value.Scopes...)}
+	if value.VaultFields != nil {
+		copy.VaultFields = make(map[string]*secret.Value, len(value.VaultFields))
+		for key, field := range value.VaultFields {
+			copy.VaultFields[key] = secret.New(field.Copy())
+		}
+	}
+	return copy
 }

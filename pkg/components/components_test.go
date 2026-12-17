@@ -146,6 +146,17 @@ func TestTektonProfile(t *testing.T) {
 	}
 }
 
+func TestTektonPrunerKeep(t *testing.T) {
+	if got, err := tektonPrunerKeep(map[string]string{"tekton.pruner.keep": "17"}); err != nil || got != 17 {
+		t.Fatalf("tektonPrunerKeep() = %d, %v", got, err)
+	}
+	for _, value := range []string{"0", "-1", "many"} {
+		if _, err := tektonPrunerKeep(map[string]string{"tekton.pruner.keep": value}); err == nil {
+			t.Fatalf("tektonPrunerKeep() accepted %q", value)
+		}
+	}
+}
+
 func TestEmbeddedValuesContainNoLiteralCredential(t *testing.T) {
 	entries, err := embedded.Files.ReadDir(".")
 	if err != nil {

@@ -25,6 +25,14 @@ func TestVaultAdapterInitAndGeneratedCredentialStore(t *testing.T) {
 			writeJSON(t, w, map[string]any{"keys_base64": []string{"share1", "share2", "share3", "share4", "share5"}, "root_token": "root"})
 		case r.URL.Path == "/v1/sys/mounts" && r.Method == http.MethodGet:
 			writeJSON(t, w, map[string]any{"kv/": map[string]any{"type": "kv", "options": map[string]string{"version": "2"}}})
+		case r.URL.Path == "/v1/sys/auth" && r.Method == http.MethodGet:
+			writeJSON(t, w, map[string]any{"kubernetes/": map[string]any{"type": "kubernetes"}, "approle/": map[string]any{"type": "approle"}})
+		case r.URL.Path == "/v1/auth/kubernetes/config" && (r.Method == http.MethodPost || r.Method == http.MethodPut):
+			writeJSON(t, w, map[string]any{})
+		case r.URL.Path == "/v1/sys/policies/acl/platform-cli-operator" && r.Method == http.MethodPut:
+			writeJSON(t, w, map[string]any{})
+		case r.URL.Path == "/v1/auth/approle/role/platform-cli-operator" && (r.Method == http.MethodPost || r.Method == http.MethodPut):
+			writeJSON(t, w, map[string]any{})
 		case r.URL.Path == "/v1/kv/data/platform-cli/control-plane/gitea" && r.Method == http.MethodPut:
 			if r.Header.Get("X-Vault-Token") != "root" {
 				t.Errorf("missing Vault token")
@@ -85,7 +93,7 @@ func TestVaultAdapterInitAndGeneratedCredentialStore(t *testing.T) {
 }
 
 func TestGiteaAdapterMintsScopedNonAdminToken(t *testing.T) {
-	var createdScopes []string
+	createdScopes := map[string][]string{}
 	var editLoginName string
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
@@ -108,13 +116,14 @@ func TestGiteaAdapterMintsScopedNonAdminToken(t *testing.T) {
 			writeJSON(t, w, []any{})
 		case r.URL.Path == "/api/v1/users/platform-cli-bot/tokens" && r.Method == http.MethodPost:
 			var body struct {
+				Name   string   `json:"name"`
 				Scopes []string `json:"scopes"`
 			}
 			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 				t.Errorf("decode scopes: %v", err)
 			}
-			createdScopes = body.Scopes
-			writeJSON(t, w, map[string]any{"id": 7, "name": "platform-cli", "sha1": "scoped-token", "scopes": body.Scopes})
+			createdScopes[body.Name] = body.Scopes
+			writeJSON(t, w, map[string]any{"id": len(createdScopes), "name": body.Name, "sha1": body.Name + "-token", "scopes": body.Scopes})
 		case r.URL.Path == "/api/v1/user":
 			writeJSON(t, w, giteaUserResponse())
 		default:
@@ -135,8 +144,13 @@ func TestGiteaAdapterMintsScopedNonAdminToken(t *testing.T) {
 		t.Fatalf("MintOrRecover(): %v", err)
 	}
 	defer credential.Destroy()
-	if strings.Join(createdScopes, ",") != "write:organization,write:repository,read:user" {
-		t.Fatalf("scopes = %v", createdScopes)
+	if strings.Join(createdScopes[giteaTokenName], ",") != "write:organization,write:repository,read:user" ||
+		strings.Join(createdScopes[giteaReadTokenName], ",") != "read:repository,read:user" ||
+		strings.Join(createdScopes[giteaWriteTokenName], ",") != "write:repository,read:user" {
+		t.Fatalf("scopes = %#v", createdScopes)
+	}
+	if credential.VaultFields["readToken"] == nil || credential.VaultFields["writeToken"] == nil {
+		t.Fatal("scoped workload tokens were not returned for Vault storage")
 	}
 	if editLoginName != giteaBotUsername {
 		t.Fatalf("edit login_name = %q", editLoginName)

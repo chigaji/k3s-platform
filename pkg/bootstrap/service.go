@@ -70,11 +70,12 @@ type ControlPlaneStore interface {
 
 // MachineCredential is a one-time Gitea PAT or Harbor robot secret.
 type MachineCredential struct {
-	Username  string
-	Secret    *secret.Value
-	ID        string
-	Scopes    []string
-	ExpiresAt time.Time
+	Username    string
+	Secret      *secret.Value
+	VaultFields map[string]*secret.Value
+	ID          string
+	Scopes      []string
+	ExpiresAt   time.Time
 }
 
 // Destroy erases the credential secret.
@@ -82,6 +83,7 @@ func (c *MachineCredential) Destroy() {
 	if c.Secret != nil {
 		c.Secret.Destroy()
 	}
+	destroyValues(c.VaultFields)
 }
 
 // MachineBootstrapClient mints, recovers, validates, and rotates exactly one
@@ -289,6 +291,11 @@ func (s *Service) bootstrapMachine(
 		if exists {
 			defer destroyValues(values)
 			username, token, err := credentialFields(values, ref)
+			if err == nil && ref.Path == giteaCredentialRef.Path {
+				if values["readToken"] == nil || values["writeToken"] == nil {
+					return vaultapi.SecretRef{}, fmt.Errorf("stored Gitea credential predates scoped source/GitOps tokens; use the explicit rotate-machine-credentials command")
+				}
+			}
 			if err == nil && client.Validate(ctx, username, token) == nil {
 				return ref, nil
 			}
@@ -320,6 +327,9 @@ func (s *Service) bootstrapMachine(
 	username := secret.New([]byte(generated.Username))
 	defer username.Destroy()
 	values := map[string]*secret.Value{"username": username, key: generated.Secret}
+	for field, value := range generated.VaultFields {
+		values[field] = value
+	}
 	if err := s.store.Write(ctx, root, ref, values); err != nil {
 		return vaultapi.SecretRef{}, fmt.Errorf("store generated credential in Vault: %w", err)
 	}
@@ -423,6 +433,9 @@ func (s *Service) credentialValid(ctx context.Context, root *secret.Value, ref v
 		return false, err
 	}
 	defer destroyValues(values)
+	if ref.Path == giteaCredentialRef.Path && (values["readToken"] == nil || values["writeToken"] == nil) {
+		return false, nil
+	}
 	username, token, err := credentialFields(values, ref)
 	if err != nil {
 		return false, nil

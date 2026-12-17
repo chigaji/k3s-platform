@@ -66,12 +66,19 @@ func (c *SigningPolicyClient) Object() k8sclient.ManagedObject {
 		// Kyverno v1 policy API. The CLI exposes the Audit -> Enforce transition.
 		"validationFailureAction": string(c.config.Mode),
 		"rules": []any{
-			map[string]any{"name": "verify-platform-signature-and-provenance", "match": managedPods(), "verifyImages": []any{verify}},
-			map[string]any{"name": "require-platform-registry-and-digest", "match": managedPods(), "validate": map[string]any{"failureAction": string(c.config.Mode), "message": "images must come from the configured Harbor registry, resolve to a digest, and use the managed pull secret", "pattern": map[string]any{"spec": map[string]any{"imagePullSecrets": []any{map[string]any{"name": "harbor-pull"}}, "containers": []any{map[string]any{"image": c.config.HarborHost + "/*@sha256:*"}}, "=(initContainers)": []any{map[string]any{"image": c.config.HarborHost + "/*@sha256:*"}}}}}},
-			map[string]any{"name": "require-container-resources", "match": managedPods(), "validate": map[string]any{"failureAction": string(c.config.Mode), "message": "every container must declare CPU and memory requests and limits", "pattern": map[string]any{"spec": map[string]any{"containers": []any{map[string]any{"resources": map[string]any{"requests": map[string]any{"cpu": "?*", "memory": "?*"}, "limits": map[string]any{"cpu": "?*", "memory": "?*"}}}}}}}},
+			map[string]any{"name": "verify-platform-signature-and-provenance", "match": managedPods(), "exclude": tektonControlPods(), "verifyImages": []any{verify}},
+			map[string]any{"name": "require-platform-registry-and-digest", "match": managedPods(), "exclude": tektonControlPods(), "validate": map[string]any{"failureAction": string(c.config.Mode), "message": "images must come from the configured Harbor registry, resolve to a digest, and use the managed pull secret", "pattern": map[string]any{"spec": map[string]any{"imagePullSecrets": []any{map[string]any{"name": "harbor-pull"}}, "containers": []any{map[string]any{"image": c.config.HarborHost + "/*@sha256:*"}}, "=(initContainers)": []any{map[string]any{"image": c.config.HarborHost + "/*@sha256:*"}}}}}},
+			map[string]any{"name": "require-container-resources", "match": managedPods(), "exclude": tektonControlPods(), "validate": map[string]any{"failureAction": string(c.config.Mode), "message": "every container must declare CPU and memory requests and limits", "pattern": map[string]any{"spec": map[string]any{"containers": []any{map[string]any{"resources": map[string]any{"requests": map[string]any{"cpu": "?*", "memory": "?*"}, "limits": map[string]any{"cpu": "?*", "memory": "?*"}}}}}}}},
 		},
 	}
 	return object(gvrClusterPolicies, "kyverno.io/v1", "ClusterPolicy", "", "platform-require-signed-images", l, spec)
+}
+
+func tektonControlPods() map[string]any {
+	return map[string]any{"any": []any{
+		map[string]any{"resources": map[string]any{"selector": map[string]any{"matchExpressions": []any{map[string]any{"key": "tekton.dev/pipelineRun", "operator": "Exists"}}}}},
+		map[string]any{"resources": map[string]any{"selector": map[string]any{"matchExpressions": []any{map[string]any{"key": "platform.chigaji.dev/eventlistener", "operator": "Exists"}}}}},
+	}}
 }
 
 func managedPods() map[string]any {

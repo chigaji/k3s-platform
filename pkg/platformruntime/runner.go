@@ -3,13 +3,18 @@
 package platformruntime
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
+	"net/http"
 	"os"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
+	"github.com/chigaji/platform-cli/internal/httpclient"
 	"github.com/chigaji/platform-cli/internal/secret"
 	"github.com/chigaji/platform-cli/pkg/components"
 	"github.com/chigaji/platform-cli/pkg/giteaapi"
@@ -86,14 +91,61 @@ func NewRunner(factory k8sclient.Factory) (*Runner, error) {
 	return &Runner{kubernetes: factory}, nil
 }
 
-type envVaultToken struct{}
+type envVaultToken struct {
+	address string
+	http    *http.Client
+	mu      sync.Mutex
+	token   string
+	expires time.Time
+}
 
-func (envVaultToken) Token(context.Context) (*secret.Value, error) {
+func (p *envVaultToken) Token(ctx context.Context) (*secret.Value, error) {
 	value := os.Getenv("VAULT_TOKEN")
-	if value == "" {
-		return nil, fmt.Errorf("VAULT_TOKEN is required and should contain a short-lived scoped operator token")
+	if value != "" {
+		return secret.New([]byte(value)), nil
 	}
-	return secret.New([]byte(value)), nil
+	roleID, secretID := os.Getenv("VAULT_ROLE_ID"), os.Getenv("VAULT_SECRET_ID")
+	if roleID == "" || secretID == "" {
+		return nil, fmt.Errorf("set VAULT_TOKEN or both VAULT_ROLE_ID and VAULT_SECRET_ID for the platform operator")
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.token != "" && time.Now().Add(time.Minute).Before(p.expires) {
+		return secret.New([]byte(p.token)), nil
+	}
+	payload, err := json.Marshal(map[string]string{"role_id": roleID, "secret_id": secretID})
+	if err != nil {
+		return nil, fmt.Errorf("encode Vault AppRole login")
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimSuffix(p.address, "/")+"/v1/auth/approle/login", bytes.NewReader(payload))
+	if err != nil {
+		return nil, fmt.Errorf("construct Vault AppRole login")
+	}
+	req.Header.Set("Content-Type", "application/json")
+	response, err := p.http.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("login to Vault with AppRole (API request failed; response details suppressed)")
+	}
+	defer response.Body.Close()
+	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		return nil, fmt.Errorf("login to Vault with AppRole (API request failed; response details suppressed)")
+	}
+	var result struct {
+		Auth struct {
+			ClientToken   string `json:"client_token"`
+			LeaseDuration int64  `json:"lease_duration"`
+		} `json:"auth"`
+	}
+	if err := json.NewDecoder(response.Body).Decode(&result); err != nil || result.Auth.ClientToken == "" {
+		return nil, fmt.Errorf("Vault AppRole login returned no client token")
+	}
+	p.token = result.Auth.ClientToken
+	lease := time.Duration(result.Auth.LeaseDuration) * time.Second
+	if lease <= 0 {
+		lease = 15 * time.Minute
+	}
+	p.expires = time.Now().Add(lease)
+	return secret.New([]byte(p.token)), nil
 }
 
 type vaultToken struct{ vault vaultapi.Client }
@@ -143,7 +195,12 @@ func (r *Runner) clients(ctx context.Context, opts k8sclient.Options, c runtimeC
 	if err != nil {
 		return nil, k8sclient.ClusterInfo{}, nil, nil, nil, err
 	}
-	vault, err := vaultapi.New(vaultapi.Config{Address: c.VaultAddress, CACert: c.VaultCACert, Timeout: opts.Timeout, AllowInsecureHTTP: c.AllowInsecureHTTP, TokenProvider: envVaultToken{}})
+	vaultHTTP, err := httpclient.New(c.VaultAddress, c.VaultCACert, opts.Timeout, c.AllowInsecureHTTP)
+	if err != nil {
+		return nil, k8sclient.ClusterInfo{}, nil, nil, nil, err
+	}
+	tokenProvider := &envVaultToken{address: c.VaultAddress, http: vaultHTTP}
+	vault, err := vaultapi.New(vaultapi.Config{Address: c.VaultAddress, CACert: c.VaultCACert, Timeout: opts.Timeout, AllowInsecureHTTP: c.AllowInsecureHTTP, HTTPClient: vaultHTTP, TokenProvider: tokenProvider})
 	if err != nil {
 		return nil, k8sclient.ClusterInfo{}, nil, nil, nil, err
 	}
@@ -171,7 +228,7 @@ func (r *Runner) Onboard(ctx context.Context, opts CommandOptions) (*onboarding.
 	if err != nil {
 		return nil, err
 	}
-	objectsConfig := platformobjects.Config{Applier: applier, GiteaURL: c.GiteaURL, VaultAddress: c.VaultAddress, WebhookHost: c.WebhookHost, WebhookTLSSecret: c.WebhookTLSSecret, TraefikNamespace: c.TraefikNamespace, ArgoCDNamespace: c.ArgoCDNamespace, AllowInsecureRegistry: c.AllowInsecureHTTP, Images: c.Images}
+	objectsConfig := platformobjects.Config{Applier: applier, GiteaURL: c.GiteaWorkloadURL, VaultAddress: c.VaultWorkloadAddress, WorkloadCABundle: c.workloadCABundle, WebhookHost: c.WebhookHost, WebhookTLSSecret: c.WebhookTLSSecret, WebhookTLSIssuer: c.WebhookTLSIssuer, WebhookTLSIssuerKind: c.WebhookTLSIssuerKind, IngressClassName: c.IngressClassName, IngressProvider: c.IngressProvider, IngressNamespace: c.IngressNamespace, TraefikNamespace: c.TraefikNamespace, ArgoCDNamespace: c.ArgoCDNamespace, PipelineRunRetention: c.PipelineRunRetention, PromotionRetries: c.PromotionRetries, AllowInsecureRegistry: c.AllowInsecureHTTP, Images: c.Images}
 	tekton, err := platformobjects.NewTektonClient(objectsConfig, gitea)
 	if err != nil {
 		return nil, err
@@ -184,7 +241,7 @@ func (r *Runner) Onboard(ctx context.Context, opts CommandOptions) (*onboarding.
 	if err != nil {
 		return nil, err
 	}
-	vaultStep, err := onboarding.NewVaultStep(vault, harbor, onboarding.VaultStepConfig{TokenTTL: c.tokenTTL, TokenMaxTTL: c.tokenMaxTTL})
+	vaultStep, err := onboarding.NewVaultStep(vault, harbor, onboarding.VaultStepConfig{TokenTTL: c.tokenTTL, TokenMaxTTL: c.tokenMaxTTL, ArgoCDNamespace: c.ArgoCDNamespace})
 	if err != nil {
 		return nil, err
 	}

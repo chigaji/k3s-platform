@@ -1,0 +1,31 @@
+replicaCount: 2
+strategy:
+  type: RollingUpdate
+persistence:
+  enabled: true
+  size: 100Gi
+postgresql:
+  enabled: false
+postgresql-ha:
+  enabled: true
+valkey:
+  enabled: false
+valkey-cluster:
+  enabled: true
+gitea:
+  admin:
+    existingSecret: gitea-bootstrap
+  config:
+    actions:
+      ENABLED: false
+    packages:
+      ENABLED: false
+resources:
+  requests:
+    cpu: 500m
+    memory: 1Gi
+  limits:
+    cpu: "2"
+    memory: 4Gi
+test:
+  enabled: false

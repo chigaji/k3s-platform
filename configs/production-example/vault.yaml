@@ -1,0 +1,29 @@
+injector:
+  enabled: false
+server:
+  authDelegator:
+    enabled: true
+  auditStorage:
+    enabled: true
+    size: 20Gi
+  dataStorage:
+    enabled: true
+    size: 100Gi
+  ha:
+    enabled: true
+    replicas: 3
+    raft:
+      enabled: true
+      setNodeId: true
+  readinessProbe:
+    enabled: true
+    path: /v1/sys/health?standbyok=true&sealedcode=200&uninitcode=200
+  resources:
+    requests:
+      cpu: 500m
+      memory: 1Gi
+    limits:
+      cpu: "2"
+      memory: 4Gi
+ui:
+  enabled: true

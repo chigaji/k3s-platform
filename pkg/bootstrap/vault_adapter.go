@@ -147,13 +147,60 @@ func (a *VaultAdapter) Configure(ctx context.Context, rootToken *secret.Value) e
 		if existing.Type != "kv" || existing.Options["version"] != "2" {
 			return fmt.Errorf("Vault mount kv/ exists but is not KV v2")
 		}
-		return nil
-	}
-	if err := client.Sys().MountWithContext(ctx, "kv", &vault.MountInput{Type: "kv", Options: map[string]string{"version": "2"}}); err != nil {
+	} else if err := client.Sys().MountWithContext(ctx, "kv", &vault.MountInput{Type: "kv", Options: map[string]string{"version": "2"}}); err != nil {
 		return sanitizedAPIError("enable Vault KV v2 mount", err)
+	}
+	auths, err := client.Sys().ListAuthWithContext(ctx)
+	if err != nil {
+		return sanitizedAPIError("list Vault auth methods", err)
+	}
+	if existing, ok := auths["kubernetes/"]; ok {
+		if existing.Type != "kubernetes" {
+			return fmt.Errorf("Vault auth path kubernetes/ exists with type %q", existing.Type)
+		}
+	} else if err := client.Sys().EnableAuthWithOptionsWithContext(ctx, "kubernetes", &vault.EnableAuthOptions{Type: "kubernetes"}); err != nil {
+		return sanitizedAPIError("enable Vault Kubernetes auth", err)
+	}
+	if _, err := client.Logical().WriteWithContext(ctx, "auth/kubernetes/config", map[string]any{"kubernetes_host": "https://kubernetes.default.svc", "disable_local_ca_jwt": false}); err != nil {
+		return sanitizedAPIError("configure Vault Kubernetes auth", err)
+	}
+	if err := client.Sys().PutPolicyWithContext(ctx, "platform-cli-operator", platformOperatorPolicy); err != nil {
+		return sanitizedAPIError("configure Vault platform operator policy", err)
+	}
+	if existing, ok := auths["approle/"]; ok {
+		if existing.Type != "approle" {
+			return fmt.Errorf("Vault auth path approle/ exists with type %q", existing.Type)
+		}
+	} else if err := client.Sys().EnableAuthWithOptionsWithContext(ctx, "approle", &vault.EnableAuthOptions{Type: "approle"}); err != nil {
+		return sanitizedAPIError("enable Vault AppRole auth", err)
+	}
+	if _, err := client.Logical().WriteWithContext(ctx, "auth/approle/role/platform-cli-operator", map[string]any{"token_policies": []string{"platform-cli-operator"}, "token_type": "service", "token_ttl": "1h", "token_max_ttl": "4h", "secret_id_ttl": "720h", "secret_id_num_uses": 0}); err != nil {
+		return sanitizedAPIError("configure Vault platform operator AppRole", err)
 	}
 	return nil
 }
+
+const platformOperatorPolicy = `path "kv/data/platform-cli/control-plane/*" {
+  capabilities = ["read"]
+}
+path "kv/data/platform-cli/services/*" {
+  capabilities = ["create", "read", "update"]
+}
+path "kv/metadata/teams/*" {
+  capabilities = ["create", "read", "update", "list"]
+}
+path "sys/policies/acl/svc-*" {
+  capabilities = ["create", "read", "update", "delete"]
+}
+path "sys/policies/acl/platform-cli-argocd-repositories" {
+  capabilities = ["create", "read", "update"]
+}
+path "auth/kubernetes/role/svc-*" {
+  capabilities = ["create", "read", "update", "delete"]
+}
+path "auth/kubernetes/role/platform-cli-argocd-repositories" {
+  capabilities = ["create", "read", "update"]
+}`
 
 func (a *VaultAdapter) Read(ctx context.Context, rootToken *secret.Value, ref vaultapi.SecretRef) (map[string]*secret.Value, bool, error) {
 	if err := validateControlPlaneRef(ref); err != nil {

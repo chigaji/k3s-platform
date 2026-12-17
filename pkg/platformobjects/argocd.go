@@ -3,6 +3,7 @@ package platformobjects
 import (
 	"context"
 	"fmt"
+	"net/url"
 	"strings"
 
 	"github.com/chigaji/platform-cli/pkg/k8sclient"
@@ -50,7 +51,7 @@ func (c *ArgoCDClient) Delete(ctx context.Context, svc onboarding.ServiceSpec, s
 	objects := c.objects(svc, state)
 	// AppProject is shared by every service in the team and is intentionally
 	// retained when one service is removed.
-	return c.config.Applier.Delete(ctx, objects[1:])
+	return c.config.Applier.Delete(ctx, objects[1:2])
 }
 
 func (c *ArgoCDClient) objects(svc onboarding.ServiceSpec, state *onboarding.OnboardingState) []k8sclient.ManagedObject {
@@ -71,12 +72,39 @@ func (c *ArgoCDClient) objects(svc onboarding.ServiceSpec, state *onboarding.Onb
 		"destination": map[string]any{"server": "https://kubernetes.default.svc", "namespace": svc.Deployment.Namespace},
 		"syncPolicy":  map[string]any{"automated": map[string]any{"prune": svc.Deployment.Prune, "selfHeal": svc.Deployment.SelfHeal, "allowEmpty": false}, "syncOptions": []any{"ApplyOutOfSyncOnly=true"}, "retry": map[string]any{"limit": int64(5), "backoff": map[string]any{"duration": "5s", "factor": int64(2), "maxDuration": "3m"}}},
 	})
-	return []k8sclient.ManagedObject{project, application}
+	sharedLabels := map[string]string{"app.kubernetes.io/managed-by": "platform-cli", "platform.chigaji.dev/team": "platform", "platform.chigaji.dev/service": "argocd-repositories", "platform.chigaji.dev/cluster-uid": state.ClusterUID}
+	serviceAccount := object(gvrServiceAccounts, "v1", "ServiceAccount", c.config.ArgoCDNamespace, "platform-cli-repo-creds", sharedLabels, nil)
+	store := secretStore(c.config.ArgoCDNamespace, "platform-cli-repo-creds", "platform-cli-argocd-repositories", "platform-cli-repo-creds", c.config.VaultAddress, workloadCAConfigMap(c.config.WorkloadCABundle), sharedLabels)
+	repoCredential := object(gvrExternalSecrets, "external-secrets.io/v1", "ExternalSecret", c.config.ArgoCDNamespace, "platform-cli-gitea-repo-creds", sharedLabels, map[string]any{
+		"refreshInterval": "1h",
+		"secretStoreRef":  map[string]any{"name": "platform-cli-repo-creds", "kind": "SecretStore"},
+		"target": map[string]any{
+			"name":           "platform-cli-gitea-repo-creds",
+			"creationPolicy": "Owner",
+			"deletionPolicy": "Retain",
+			"template": map[string]any{
+				"engineVersion": "v2",
+				"type":          "Opaque",
+				"metadata":      map[string]any{"labels": map[string]any{"argocd.argoproj.io/secret-type": "repo-creds"}},
+				"data":          map[string]any{"type": "git", "url": base, "username": "{{ .username }}", "password": "{{ .token }}"},
+			},
+		},
+		"data": []any{map[string]any{"secretKey": "username", "remoteRef": map[string]any{"key": "platform-cli/control-plane/gitea", "property": "username"}}, map[string]any{"secretKey": "token", "remoteRef": map[string]any{"key": "platform-cli/control-plane/gitea", "property": "readToken"}}},
+	})
+	objects := []k8sclient.ManagedObject{project, application, serviceAccount, store, repoCredential}
+	if c.config.WorkloadCABundle != "" {
+		u, _ := url.Parse(base)
+		objects = append(objects,
+			objectWithFields(gvrConfigMaps, "v1", "ConfigMap", c.config.ArgoCDNamespace, "platform-cli-ca", sharedLabels, map[string]any{"data": map[string]any{"ca.crt": c.config.WorkloadCABundle}}),
+			objectWithFields(gvrConfigMaps, "v1", "ConfigMap", c.config.ArgoCDNamespace, "argocd-tls-certs-cm", sharedLabels, map[string]any{"data": map[string]any{u.Hostname(): c.config.WorkloadCABundle}}),
+		)
+	}
+	return objects
 }
 
 func (c *ArgoCDClient) ApplicationManifest(svc onboarding.ServiceSpec, state *onboarding.OnboardingState) ([]byte, error) {
 	objects := c.objects(svc, state)
-	if len(objects) != 2 {
+	if len(objects) < 2 {
 		return nil, fmt.Errorf("Argo CD object generation failed")
 	}
 	return objects[1].Object.MarshalJSON()

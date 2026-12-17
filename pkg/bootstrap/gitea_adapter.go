@@ -16,12 +16,24 @@ import (
 )
 
 const (
-	giteaBotUsername = "platform-cli-bot"
-	giteaTokenName   = "platform-cli"
+	giteaBotUsername    = "platform-cli-bot"
+	giteaTokenName      = "platform-cli-control"
+	giteaReadTokenName  = "platform-cli-source-read"
+	giteaWriteTokenName = "platform-cli-gitops-write"
 )
 
 var giteaTokenScopes = []gitea.AccessTokenScope{
 	gitea.AccessTokenScope("write:organization"),
+	gitea.AccessTokenScope("write:repository"),
+	gitea.AccessTokenScope("read:user"),
+}
+
+var giteaReadTokenScopes = []gitea.AccessTokenScope{
+	gitea.AccessTokenScope("read:repository"),
+	gitea.AccessTokenScope("read:user"),
+}
+
+var giteaWriteTokenScopes = []gitea.AccessTokenScope{
 	gitea.AccessTokenScope("write:repository"),
 	gitea.AccessTokenScope("read:user"),
 }
@@ -133,8 +145,9 @@ func (a *GiteaBootstrapAdapter) mint(ctx context.Context, adminCredential *secre
 	if err != nil {
 		return nil, sanitizedAPIError("list Gitea machine tokens", err)
 	}
+	managedTokenNames := map[string]bool{giteaTokenName: true, giteaReadTokenName: true, giteaWriteTokenName: true, "platform-cli": true}
 	for _, token := range tokens {
-		if token.Name == giteaTokenName {
+		if managedTokenNames[token.Name] {
 			if _, err := bot.DeleteAccessToken(token.ID); err != nil {
 				return nil, sanitizedAPIError("revoke unrecoverable Gitea machine token", err)
 			}
@@ -147,13 +160,28 @@ func (a *GiteaBootstrapAdapter) mint(ctx context.Context, adminCredential *secre
 	if strings.TrimSpace(created.Token) == "" {
 		return nil, fmt.Errorf("Gitea did not return the one-time machine token")
 	}
+	readToken, _, err := bot.CreateAccessToken(gitea.CreateAccessTokenOption{Name: giteaReadTokenName, Scopes: giteaReadTokenScopes})
+	if err != nil {
+		return nil, sanitizedAPIError("create Gitea source-read token", err)
+	}
+	if strings.TrimSpace(readToken.Token) == "" {
+		return nil, fmt.Errorf("Gitea did not return the one-time source-read token")
+	}
+	writeToken, _, err := bot.CreateAccessToken(gitea.CreateAccessTokenOption{Name: giteaWriteTokenName, Scopes: giteaWriteTokenScopes})
+	if err != nil {
+		return nil, sanitizedAPIError("create Gitea GitOps-write token", err)
+	}
+	if strings.TrimSpace(writeToken.Token) == "" {
+		return nil, fmt.Errorf("Gitea did not return the one-time GitOps-write token")
+	}
 	scopes := make([]string, len(giteaTokenScopes))
 	for index, scope := range giteaTokenScopes {
 		scopes[index] = string(scope)
 	}
 	return &MachineCredential{
 		Username: giteaBotUsername, Secret: secret.New([]byte(created.Token)),
-		ID: fmt.Sprintf("%d", created.ID), Scopes: scopes,
+		VaultFields: map[string]*secret.Value{"readToken": secret.New([]byte(readToken.Token)), "writeToken": secret.New([]byte(writeToken.Token))},
+		ID:          fmt.Sprintf("%d", created.ID), Scopes: scopes,
 	}, nil
 }
 

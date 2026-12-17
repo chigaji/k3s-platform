@@ -140,6 +140,7 @@ func (*HarborStep) Rollback(context.Context, ServiceSpec, *OnboardingState) erro
 type VaultStepConfig struct {
 	TokenTTL, TokenMaxTTL time.Duration
 	RobotExpiry           time.Duration
+	ArgoCDNamespace       string
 	Random                func([]byte) (int, error)
 }
 type VaultStep struct {
@@ -158,7 +159,16 @@ func NewVaultStep(v vaultapi.Client, h harborapi.Client, config VaultStepConfig)
 	if config.RobotExpiry <= 0 {
 		config.RobotExpiry = 365 * 24 * time.Hour
 	}
+	if config.ArgoCDNamespace == "" {
+		config.ArgoCDNamespace = "argocd"
+	}
 	return &VaultStep{vault: v, harbor: h, config: config}, nil
+}
+func (s *VaultStep) argoCDRepositoryAccess() (vaultapi.PolicySpec, vaultapi.KubernetesRoleSpec) {
+	const name = "platform-cli-argocd-repositories"
+	policy := vaultapi.PolicySpec{Name: name, Rules: `path "kv/data/platform-cli/control-plane/gitea" { capabilities = ["read"] }`}
+	role := vaultapi.KubernetesRoleSpec{Name: name, ServiceAccountNames: []string{"platform-cli-repo-creds"}, Namespaces: []string{s.config.ArgoCDNamespace}, Audience: "vault", Policies: []string{name}, TokenTTL: s.config.TokenTTL, TokenMaxTTL: s.config.TokenMaxTTL}
+	return policy, role
 }
 func (*VaultStep) Name() string { return StepVault }
 func (s *VaultStep) access(svc ServiceSpec) vaultapi.ServiceAccessSpec {
@@ -185,6 +195,13 @@ func (s *VaultStep) Apply(ctx context.Context, svc ServiceSpec, state *Onboardin
 	}
 	if !health.Initialized || health.Sealed {
 		return StepResult{}, ErrVaultSealed
+	}
+	argoPolicy, argoRole := s.argoCDRepositoryAccess()
+	if _, err := s.vault.EnsurePolicy(ctx, argoPolicy); err != nil {
+		return StepResult{}, err
+	}
+	if _, err := s.vault.EnsureKubernetesRole(ctx, argoRole); err != nil {
+		return StepResult{}, err
 	}
 	if _, err := s.vault.EnsureServiceAccess(ctx, s.access(svc)); err != nil {
 		return StepResult{}, err
@@ -233,7 +250,7 @@ func (s *VaultStep) Apply(ctx context.Context, svc ServiceSpec, state *Onboardin
 			return StepResult{}, err
 		}
 	}
-	return StepResult{Resources: map[string]ResourceRef{"policy": {System: "vault", Kind: "Policy", Name: svc.Secrets.PolicyName}, "role": {System: "vault", Kind: "KubernetesRole", Name: svc.Secrets.RoleName}, "pipelinePolicy": {System: "vault", Kind: "Policy", Name: policy.Name}, "pipelineRole": {System: "vault", Kind: "KubernetesRole", Name: role.Name}}, Metadata: map[string]string{"harborCredentialRef": harborRef.Path, "webhookCredentialRef": webhookRef.Path, "signingCredentialRef": "platform-cli/control-plane/signing"}, ObservedGeneration: state.Generation}, nil
+	return StepResult{Resources: map[string]ResourceRef{"argoRepositoryPolicy": {System: "vault", Kind: "Policy", Name: argoPolicy.Name}, "argoRepositoryRole": {System: "vault", Kind: "KubernetesRole", Name: argoRole.Name}, "policy": {System: "vault", Kind: "Policy", Name: svc.Secrets.PolicyName}, "role": {System: "vault", Kind: "KubernetesRole", Name: svc.Secrets.RoleName}, "pipelinePolicy": {System: "vault", Kind: "Policy", Name: policy.Name}, "pipelineRole": {System: "vault", Kind: "KubernetesRole", Name: role.Name}}, Metadata: map[string]string{"harborCredentialRef": harborRef.Path, "webhookCredentialRef": webhookRef.Path, "signingCredentialRef": "platform-cli/control-plane/signing"}, ObservedGeneration: state.Generation}, nil
 }
 func (s *VaultStep) robotCredentialValid(ctx context.Context, ref vaultapi.SecretRef) (bool, error) {
 	exists, err := s.vault.GeneratedCredentialExists(ctx, ref)
@@ -265,6 +282,24 @@ func (s *VaultStep) IsComplete(ctx context.Context, svc ServiceSpec, state *Onbo
 	}
 	if !health.Initialized || health.Sealed {
 		return Completion{}, ErrVaultSealed
+	}
+	argoPolicy, argoRole := s.argoCDRepositoryAccess()
+	argoPolicyState, err := s.vault.InspectPolicy(ctx, argoPolicy)
+	if err != nil {
+		return Completion{}, err
+	}
+	if argoPolicyState.Conflict {
+		return Completion{Exists: argoPolicyState.Exists, Conflict: true, Reason: argoPolicyState.Reason}, nil
+	}
+	argoRoleState, err := s.vault.InspectKubernetesRole(ctx, argoRole)
+	if err != nil {
+		return Completion{}, err
+	}
+	if argoRoleState.Conflict {
+		return Completion{Exists: argoRoleState.Exists, Conflict: true, Reason: argoRoleState.Reason}, nil
+	}
+	if !argoPolicyState.Complete || !argoRoleState.Complete {
+		return Completion{Exists: argoPolicyState.Exists || argoRoleState.Exists}, nil
 	}
 	inspection, err := s.vault.InspectServiceAccess(ctx, s.access(svc))
 	if err != nil {
@@ -304,10 +339,12 @@ func (s *VaultStep) IsComplete(ctx context.Context, svc ServiceSpec, state *Onbo
 	}
 	return Completion{Complete: true, Exists: true, Result: StepResult{
 		Resources: map[string]ResourceRef{
-			"policy":         {System: "vault", Kind: "Policy", Name: svc.Secrets.PolicyName},
-			"role":           {System: "vault", Kind: "KubernetesRole", Name: svc.Secrets.RoleName},
-			"pipelinePolicy": {System: "vault", Kind: "Policy", Name: policy.Name},
-			"pipelineRole":   {System: "vault", Kind: "KubernetesRole", Name: role.Name},
+			"argoRepositoryPolicy": {System: "vault", Kind: "Policy", Name: argoPolicy.Name},
+			"argoRepositoryRole":   {System: "vault", Kind: "KubernetesRole", Name: argoRole.Name},
+			"policy":               {System: "vault", Kind: "Policy", Name: svc.Secrets.PolicyName},
+			"role":                 {System: "vault", Kind: "KubernetesRole", Name: svc.Secrets.RoleName},
+			"pipelinePolicy":       {System: "vault", Kind: "Policy", Name: policy.Name},
+			"pipelineRole":         {System: "vault", Kind: "KubernetesRole", Name: role.Name},
 		},
 		Metadata: map[string]string{
 			"harborCredentialRef":  "platform-cli/services/" + svc.Identity.Team + "/" + svc.Identity.Service + "/harbor",
